@@ -10,9 +10,9 @@ import (
 const (
 	colorBg           = "#1A1B26"
 	colorSurface      = "#1A1B26"
-	colorSurface2     = "#1A1B26"
-	colorSurface3     = "#1A1B26"
-	colorBorder       = "#3B4261"
+	colorSurface2     = "#232637"
+	colorSurface3     = "#2C3147"
+	colorBorder       = "#565F89"
 	colorBorderSoft   = "#2D334A"
 	colorAccent       = "#F6C177"
 	colorAccent2      = "#7BDFF2"
@@ -22,6 +22,7 @@ const (
 	colorWarn         = "#E0AF68"
 	colorSuccess      = "#A7D46F"
 	colorInfo         = "#7BDFF2"
+	colorPurple       = "#BB9AF7"
 	colorMethodGet    = "#A7D46F"
 	colorMethodPost   = "#7BDFF2"
 	colorMethodPut    = "#E0AF68"
@@ -66,6 +67,14 @@ type uiStyles struct {
 	status3xx        lipgloss.Style
 	status4xx        lipgloss.Style
 	status5xx        lipgloss.Style
+	tabActive        lipgloss.Style
+	tabInactive      lipgloss.Style
+	jsonKey          lipgloss.Style
+	jsonString       lipgloss.Style
+	jsonNumber       lipgloss.Style
+	jsonBool         lipgloss.Style
+	jsonNull         lipgloss.Style
+	jsonPunct        lipgloss.Style
 	text             lipgloss.Style
 	muted            lipgloss.Style
 	helpBar          lipgloss.Style
@@ -150,13 +159,21 @@ func newUIStyles() uiStyles {
 			Foreground(lipgloss.Color(colorText)).
 			Padding(0, 1),
 		fieldActive: lipgloss.NewStyle().
+			Background(lipgloss.Color(colorSurface3)).
 			Foreground(lipgloss.Color(colorText)).
 			Padding(0, 1),
 		fieldSelected: lipgloss.NewStyle().
+			Background(lipgloss.Color(colorSurface2)).
 			Foreground(lipgloss.Color(colorText)).
 			Padding(0, 1),
-		textareaWrap:   lipgloss.NewStyle(),
-		textareaActive: lipgloss.NewStyle(),
+		textareaWrap: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(colorBorderSoft)).
+			PaddingLeft(1),
+		textareaActive: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color(colorAccent)).
+			PaddingLeft(1),
 		tableHeader: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colorMuted)).
 			Bold(true),
@@ -177,8 +194,22 @@ func newUIStyles() uiStyles {
 		status3xx: lipgloss.NewStyle().Foreground(lipgloss.Color(colorWarn)).Bold(true),
 		status4xx: lipgloss.NewStyle().Foreground(lipgloss.Color("#FF9E64")).Bold(true),
 		status5xx: lipgloss.NewStyle().Foreground(lipgloss.Color(colorError)).Bold(true),
-		text:      lipgloss.NewStyle().Foreground(lipgloss.Color(colorText)),
-		muted:     lipgloss.NewStyle().Foreground(lipgloss.Color(colorMuted)),
+		tabActive: lipgloss.NewStyle().
+			Background(lipgloss.Color(colorAccent2)).
+			Foreground(lipgloss.Color(colorBg)).
+			Bold(true).
+			Padding(0, 1),
+		tabInactive: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(colorMuted)).
+			Padding(0, 1),
+		jsonKey:    lipgloss.NewStyle().Foreground(lipgloss.Color(colorAccent2)),
+		jsonString: lipgloss.NewStyle().Foreground(lipgloss.Color(colorSuccess)),
+		jsonNumber: lipgloss.NewStyle().Foreground(lipgloss.Color(colorAccent)),
+		jsonBool:   lipgloss.NewStyle().Foreground(lipgloss.Color(colorPurple)).Bold(true),
+		jsonNull:   lipgloss.NewStyle().Foreground(lipgloss.Color(colorMuted)).Italic(true),
+		jsonPunct:  lipgloss.NewStyle().Foreground(lipgloss.Color(colorMuted)),
+		text:       lipgloss.NewStyle().Foreground(lipgloss.Color(colorText)),
+		muted:      lipgloss.NewStyle().Foreground(lipgloss.Color(colorMuted)),
 		helpBar: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(colorText)).
 			Padding(0, 1),

@@ -44,6 +44,8 @@ type ResponseView struct {
 	HeaderLines []string
 	BodyLines   []string
 	BodyLabel   string
+	BodyIsJSON  bool
+	RawBody     string
 }
 
 type requestResult struct {
@@ -275,12 +277,23 @@ func buildResponseView(response *http.Response, body []byte, duration time.Durat
 		headerLines = append(headerLines, fmt.Sprintf("%s: %s", key, strings.Join(response.Header.Values(key), ", ")))
 	}
 
-	bodyLines := formatResponseBody(body, response.Header.Get("Content-Type"))
+	bodyLines, isJSON := formatResponseBodyDetailed(body, response.Header.Get("Content-Type"))
 	if truncated {
 		bodyLines = append([]string{
 			fmt.Sprintf("[response truncated at %s]", formatBytes(maxResponseBody)),
 			"",
 		}, bodyLines...)
+	}
+
+	rawBody := ""
+	if isJSON {
+		if pretty, ok := prettyJSON(body); ok {
+			rawBody = pretty
+		} else {
+			rawBody = string(body)
+		}
+	} else {
+		rawBody = strings.Join(bodyLines, "\n")
 	}
 
 	return ResponseView{
@@ -291,12 +304,19 @@ func buildResponseView(response *http.Response, body []byte, duration time.Durat
 		HeaderLines: headerLines,
 		BodyLines:   bodyLines,
 		BodyLabel:   "Body",
+		BodyIsJSON:  isJSON,
+		RawBody:     rawBody,
 	}
 }
 
 func formatResponseBody(body []byte, contentType string) []string {
+	lines, _ := formatResponseBodyDetailed(body, contentType)
+	return lines
+}
+
+func formatResponseBodyDetailed(body []byte, contentType string) ([]string, bool) {
 	if len(body) == 0 {
-		return []string{"<empty>"}
+		return []string{"<empty>"}, false
 	}
 
 	normalizedType := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
@@ -306,12 +326,12 @@ func formatResponseBody(body []byte, contentType string) []string {
 
 	if strings.Contains(normalizedType, "json") {
 		if pretty, ok := prettyJSON(body); ok {
-			return splitLines(pretty)
+			return splitLines(pretty), true
 		}
 	}
 
 	if isTextContent(normalizedType, body) {
-		return splitLines(string(body))
+		return splitLines(string(body)), false
 	}
 
 	dump := strings.TrimRight(hex.Dump(body), "\n")
@@ -320,7 +340,7 @@ func formatResponseBody(body []byte, contentType string) []string {
 		"",
 	}
 	lines = append(lines, splitLines(dump)...)
-	return lines
+	return lines, false
 }
 
 func prettyJSON(body []byte) (string, bool) {

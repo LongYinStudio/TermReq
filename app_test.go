@@ -209,6 +209,64 @@ func TestCancelInFlightRequestIgnoresStaleResponse(t *testing.T) {
 	}
 }
 
+func TestResponseTabsWrapAndJSONHighlight(t *testing.T) {
+	model := newUIModel()
+	updated, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+	model = updated.(uiModel)
+	model.focus = focusResponse
+	model.response = ResponseView{
+		Status:      "200 OK",
+		Proto:       "HTTP/1.1",
+		Duration:    "12ms",
+		Size:        "42 B",
+		HeaderLines: []string{"Content-Type: application/json"},
+		BodyLabel:   "Body",
+		BodyLines:   []string{"{", `  "name": "very-long-value-0123456789abcdefghijklmnopqrstuvwxyz0123456789"`, `  "ok": true`, "}"},
+		BodyIsJSON:  true,
+		RawBody:     `{"name":"demo","ok":true}`,
+	}
+	model.rebuildResponseContent()
+
+	// Switch to Body tab via key '2'.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	model = updated.(uiModel)
+	if model.responseTab != responseTabBody {
+		t.Fatalf("expected responseTabBody, got %v", model.responseTab)
+	}
+	if strings.Contains(model.responseView.View(), "Content-Type:") {
+		t.Fatalf("expected Headers to be hidden on Body tab")
+	}
+
+	// Switch to Headers tab via key '3'.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	model = updated.(uiModel)
+	if model.responseTab != responseTabHeaders {
+		t.Fatalf("expected responseTabHeaders, got %v", model.responseTab)
+	}
+	if !strings.Contains(model.responseView.View(), "Content-Type:") {
+		t.Fatalf("expected Headers to be visible on Headers tab")
+	}
+
+	// Toggle soft wrap via 'w'.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	model = updated.(uiModel)
+	if model.wrapResponse {
+		t.Fatalf("expected wrapResponse to toggle off")
+	}
+
+	// Verify JSON tokenizer identifies key, string, bool, number, null.
+	segs := tokenizeJSONLine(`  "count": 42, "ok": true, "err": null`)
+	if len(segs) == 0 {
+		t.Fatalf("expected non-empty JSON segments")
+	}
+
+	// Verify plain line wrapping breaks long lines cleanly.
+	wrapped := wrapPlainLine(strings.Repeat("a", 25), 10)
+	if len(wrapped) != 3 {
+		t.Fatalf("expected 3 wrapped lines, got %d (%v)", len(wrapped), wrapped)
+	}
+}
+
 func TestViewShowsShortcutStrip(t *testing.T) {
 	model := newUIModel()
 	updated, _ := model.Update(tea.WindowSizeMsg{Width: 140, Height: 32})

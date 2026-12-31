@@ -66,13 +66,21 @@ const (
 )
 
 const (
-	appChromeRows      = 4
+	appChromeRows      = 3
 	wideLayoutMinWidth = 118
 	panelGap           = 1
 	requestFixedRows   = 8
-	responseFixedRows  = 2
+	responseFixedRows  = 3
 	bodyMinRows        = 4
 	bodyMaxRows        = 8
+)
+
+type responseTab int
+
+const (
+	responseTabAll responseTab = iota
+	responseTabBody
+	responseTabHeaders
 )
 
 type requestDoneMsg struct {
@@ -93,6 +101,9 @@ type uiKeyMap struct {
 	AddHeader         key.Binding
 	DeleteHeader      key.Binding
 	ResponseNav       key.Binding
+	ResponseTab       key.Binding
+	ToggleWrap        key.Binding
+	CopyResponse      key.Binding
 	FormatJSON        key.Binding
 	PasteCurl         key.Binding
 	ExportCurl        key.Binding
@@ -114,6 +125,9 @@ func newUIKeyMap() uiKeyMap {
 		AddHeader:         key.NewBinding(key.WithKeys("ctrl+n"), key.WithHelp("ctrl+n", "add header")),
 		DeleteHeader:      key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "drop header")),
 		ResponseNav:       key.NewBinding(key.WithKeys("up", "down", "pgup", "pgdown", "home", "end"), key.WithHelp("pgup/dn", "scroll")),
+		ResponseTab:       key.NewBinding(key.WithKeys("left", "right", "h", "l", "1", "2", "3"), key.WithHelp("←/→", "tab")),
+		ToggleWrap:        key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "wrap")),
+		CopyResponse:      key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "copy")),
 		FormatJSON:        key.NewBinding(key.WithKeys("ctrl+p"), key.WithHelp("ctrl+p", "format json")),
 		PasteCurl:         key.NewBinding(key.WithKeys("paste cURL"), key.WithHelp("paste cURL", "import")),
 		ExportCurl:        key.NewBinding(key.WithKeys("ctrl+e"), key.WithHelp("ctrl+e", "export cURL")),
@@ -173,6 +187,8 @@ type uiModel struct {
 	cancelRequest context.CancelFunc
 	spinner       spinner.Model
 	response      ResponseView
+	responseTab   responseTab
+	wrapResponse  bool
 
 	layout uiLayout
 }
@@ -213,6 +229,8 @@ func newUIModelWithHistory(historyPath string, historyEntries []HistoryEntry) ui
 		messageLevel:      "info",
 		spinner:           sp,
 		response:          placeholderResponse(),
+		responseTab:       responseTabAll,
+		wrapResponse:      true,
 	}
 
 	model.normalizeHistorySelection()
@@ -781,9 +799,77 @@ func (m *uiModel) handleFocusedKey(msg tea.KeyMsg) bool {
 			m.moveHistorySelection(1)
 			return true
 		}
+
+	case focusResponse:
+		switch msg.String() {
+		case "left", "h":
+			m.setResponseTab((m.responseTab + 2) % 3)
+			return true
+		case "right", "l":
+			m.setResponseTab((m.responseTab + 1) % 3)
+			return true
+		case "1":
+			m.setResponseTab(responseTabAll)
+			return true
+		case "2":
+			m.setResponseTab(responseTabBody)
+			return true
+		case "3":
+			m.setResponseTab(responseTabHeaders)
+			return true
+		case "w":
+			m.wrapResponse = !m.wrapResponse
+			m.rebuildResponseContent()
+			state := "off"
+			if m.wrapResponse {
+				state = "on"
+			}
+			m.message = fmt.Sprintf("Response soft wrap %s.", state)
+			m.messageLevel = "info"
+			return true
+		case "y":
+			m.copyCurrentResponse()
+			return true
+		}
 	}
 
 	return false
+}
+
+func (m *uiModel) setResponseTab(tab responseTab) {
+	if m.responseTab == tab {
+		return
+	}
+	m.responseTab = tab
+	m.rebuildResponseContent()
+}
+
+func (m *uiModel) copyCurrentResponse() {
+	var text string
+	var label string
+	if m.responseTab == responseTabHeaders {
+		text = strings.Join(m.response.HeaderLines, "\n")
+		label = "response headers"
+	} else {
+		text = m.response.RawBody
+		if text == "" {
+			text = strings.Join(m.response.BodyLines, "\n")
+		}
+		label = "response body"
+	}
+
+	if strings.TrimSpace(text) == "" || text == "<empty>" {
+		m.message = fmt.Sprintf("No %s to copy.", label)
+		m.messageLevel = "info"
+		return
+	}
+	if err := copyToClipboard(text); err != nil {
+		m.message = fmt.Sprintf("Copy failed: %v", err)
+		m.messageLevel = "error"
+		return
+	}
+	m.message = fmt.Sprintf("Copied %s to clipboard (%s).", label, formatBytes(len(text)))
+	m.messageLevel = "success"
 }
 
 func (m *uiModel) moveFocus(delta int) {
@@ -908,7 +994,7 @@ func (m *uiModel) applyLayout() {
 
 	m.urlInput.Width = max(18, m.layout.requestContentWidth-12)
 	m.timeoutInput.Width = max(10, m.layout.requestContentWidth-12)
-	m.bodyInput.SetWidth(max(20, m.layout.requestContentWidth))
+	m.bodyInput.SetWidth(max(18, m.layout.requestContentWidth-styles.textareaWrap.GetHorizontalFrameSize()))
 	m.bodyInput.SetHeight(m.layout.bodyHeight)
 
 	for index := range m.headerRows {
@@ -978,21 +1064,32 @@ func (m *uiModel) rebuildResponseContent() {
 	width := max(20, m.responseView.Width)
 	headerMeta := pluralize(len(m.response.HeaderLines), "header", "headers")
 	bodyMeta := pluralize(len(m.response.BodyLines), "line", "lines")
-	lines := []string{
-		sectionLineMeta("Headers", headerMeta, width),
-	}
 
-	if len(m.response.HeaderLines) == 0 {
-		lines = append(lines, styles.muted.Render("  <empty>"))
-	} else {
-		for _, line := range m.response.HeaderLines {
-			lines = append(lines, styles.text.Render("  "+line))
+	lines := make([]string, 0, len(m.response.HeaderLines)+len(m.response.BodyLines)+6)
+
+	appendHeaders := func() {
+		lines = append(lines, sectionLineMeta("Headers", headerMeta, width))
+		if len(m.response.HeaderLines) == 0 {
+			lines = append(lines, styles.muted.Render("  <empty>"))
+			return
 		}
+		lines = append(lines, renderResponseLines(m.response.HeaderLines, width, m.wrapResponse, false)...)
 	}
 
-	lines = append(lines, "", sectionLineMeta(m.response.BodyLabel, bodyMeta, width))
-	for _, line := range m.response.BodyLines {
-		lines = append(lines, styles.text.Render("  "+line))
+	appendBody := func() {
+		lines = append(lines, sectionLineMeta(m.response.BodyLabel, bodyMeta, width))
+		lines = append(lines, renderResponseLines(m.response.BodyLines, width, m.wrapResponse, m.response.BodyIsJSON)...)
+	}
+
+	switch m.responseTab {
+	case responseTabBody:
+		appendBody()
+	case responseTabHeaders:
+		appendHeaders()
+	default:
+		appendHeaders()
+		lines = append(lines, "")
+		appendBody()
 	}
 
 	m.responseView.SetContent(strings.Join(lines, "\n"))
@@ -1009,7 +1106,6 @@ func (m uiModel) View() string {
 
 	header := m.renderHeader()
 	message := m.renderMessage()
-	shortcuts := m.renderShortcutStrip()
 	requestPane := m.renderRequestPane()
 	responsePane := m.renderResponsePane()
 
@@ -1020,9 +1116,9 @@ func (m uiModel) View() string {
 		body = lipgloss.JoinHorizontal(lipgloss.Top, requestPane, strings.Repeat(" ", panelGap), responsePane)
 	}
 
-	footer := styles.helpBar.Width(max(0, m.width-styles.helpBar.GetHorizontalFrameSize())).Render(m.help.View(m))
+	footer := m.renderShortcutStrip()
 	return styles.app.Width(m.width).Render(
-		lipgloss.JoinVertical(lipgloss.Left, header, message, shortcuts, body, footer),
+		lipgloss.JoinVertical(lipgloss.Left, header, message, body, footer),
 	)
 }
 
@@ -1082,7 +1178,9 @@ func (m uiModel) renderShortcutStrip() string {
 		renderShortcut("ctrl+c", "quit"),
 	}
 
-	if m.width >= 100 {
+	if m.sending {
+		items = append(items, renderShortcut("esc", "cancel"))
+	} else if m.width >= 100 {
 		items = append(items, renderShortcut("ctrl+e", "export"))
 	}
 
@@ -1091,8 +1189,10 @@ func (m uiModel) renderShortcutStrip() string {
 	}
 
 	line := strings.Join(items, "  ")
+	maxLineWidth := max(0, m.width-styles.helpBar.GetHorizontalFrameSize())
 	return styles.helpBar.
-		Width(max(0, m.width-styles.helpBar.GetHorizontalFrameSize())).
+		Width(maxLineWidth).
+		MaxWidth(maxLineWidth).
 		Render(line)
 }
 
@@ -1103,7 +1203,7 @@ func (m uiModel) renderFocusShortcutHints() []string {
 	case focusHeaderKey, focusHeaderValue:
 		return []string{
 			renderShortcut("up/down", "row"),
-			renderShortcut("left/right", "key/value"),
+			renderShortcut("alt+←/→", "key/value"),
 			renderShortcut("ctrl+n", "add"),
 			renderShortcut("ctrl+d", "delete"),
 		}
@@ -1116,7 +1216,11 @@ func (m uiModel) renderFocusShortcutHints() []string {
 			renderShortcut("ctrl+d", "delete"),
 		}
 	case focusResponse:
-		return []string{renderShortcut("pgup/pgdn", "scroll")}
+		return []string{
+			renderShortcut("←/→", "tab"),
+			renderShortcut("w", "wrap"),
+			renderShortcut("y", "copy"),
+		}
 	default:
 		return nil
 	}
@@ -1190,6 +1294,7 @@ func (m uiModel) renderResponsePane() string {
 			lipgloss.Left,
 			m.renderPaneTitle(title, active, detail, m.layout.responseContentWidth),
 			m.renderResponseSummary(m.layout.responseContentWidth),
+			m.renderResponseTabs(m.layout.responseContentWidth),
 			m.responseView.View(),
 		)
 	}
@@ -1227,6 +1332,41 @@ func (m uiModel) renderResponseSummary(width int) string {
 		Width(max(10, width-styles.field.GetHorizontalFrameSize())).
 		MaxWidth(max(10, width-styles.field.GetHorizontalFrameSize())).
 		Render(line)
+}
+
+func (m uiModel) renderResponseTabs(width int) string {
+	tabs := []struct {
+		id    responseTab
+		label string
+	}{
+		{id: responseTabAll, label: "1:All"},
+		{id: responseTabBody, label: "2:Body"},
+		{id: responseTabHeaders, label: fmt.Sprintf("3:Headers(%d)", len(m.response.HeaderLines))},
+	}
+
+	parts := make([]string, 0, len(tabs)+1)
+	for _, tab := range tabs {
+		style := styles.tabInactive
+		if m.responseTab == tab.id {
+			style = styles.tabActive
+		}
+		parts = append(parts, style.Render(tab.label))
+	}
+
+	wrapLabel := "WRAP:OFF"
+	if m.wrapResponse {
+		wrapLabel = "WRAP:ON"
+	}
+	left := strings.Join(parts, " ")
+	right := styles.sectionMeta.Render(wrapLabel)
+
+	line := left
+	if lipgloss.Width(left)+lipgloss.Width(right)+2 <= width {
+		gap := width - lipgloss.Width(left) - lipgloss.Width(right)
+		line = left + strings.Repeat(" ", gap) + right
+	}
+
+	return lipgloss.NewStyle().Width(width).MaxWidth(width).Render(line)
 }
 
 func renderMetric(label, value string, valueStyle lipgloss.Style) string {
@@ -1399,7 +1539,8 @@ func (m uiModel) renderArea(content string, active bool, width int) string {
 	if active {
 		wrap = styles.textareaActive
 	}
-	return wrap.Width(width).MaxWidth(width).Render(content)
+	contentWidth := max(10, width-wrap.GetHorizontalFrameSize())
+	return wrap.Width(contentWidth).MaxWidth(width).Render(content)
 }
 
 func (m uiModel) renderHistorySummary(width int) string {
@@ -1427,7 +1568,7 @@ func (m uiModel) renderHistorySummary(width int) string {
 }
 
 func (m uiModel) renderHistoryBrowser() string {
-	visibleRows := max(1, m.layout.responseContentHeight-3)
+	visibleRows := max(1, m.layout.responseContentHeight-4)
 	offset := headerViewportStart(m.selectedHistory, visibleRows, len(m.historyEntries))
 	end := min(len(m.historyEntries), offset+visibleRows)
 	lines := []string{
