@@ -177,6 +177,38 @@ func TestHeaderInputAllowsTypingHJKLAndBoundaryArrowSwitch(t *testing.T) {
 	}
 }
 
+func TestCancelInFlightRequestIgnoresStaleResponse(t *testing.T) {
+	model := newUIModel()
+	canceled := false
+	model.sending = true
+	model.requestSeq = 3
+	model.cancelRequest = func() { canceled = true }
+
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	model = updated.(uiModel)
+
+	if !canceled {
+		t.Fatalf("expected Esc to invoke cancelRequest")
+	}
+	if model.sending {
+		t.Fatalf("expected sending to be false after cancel")
+	}
+
+	// Late completion message for old seq should be ignored.
+	updated, _ = model.Update(requestDoneMsg{
+		seq: 3,
+		result: requestResult{
+			view:    ResponseView{Status: "200 OK"},
+			message: "late response",
+			level:   "success",
+		},
+	})
+	model = updated.(uiModel)
+	if model.response.Status == "200 OK" {
+		t.Fatalf("expected stale response after cancel to be ignored")
+	}
+}
+
 func TestViewShowsShortcutStrip(t *testing.T) {
 	model := newUIModel()
 	updated, _ := model.Update(tea.WindowSizeMsg{Width: 140, Height: 32})

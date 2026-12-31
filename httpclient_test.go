@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -89,6 +90,49 @@ func TestFormatResponseBodyBinary(t *testing.T) {
 	lines := formatResponseBody([]byte{0x00, 0x01, 0x02}, "application/octet-stream")
 	if len(lines) == 0 || !strings.Contains(lines[0], "binary payload") {
 		t.Fatalf("expected binary payload note, got %v", lines)
+	}
+}
+
+func TestPerformRequestSetsHostOverride(t *testing.T) {
+	var capturedHost string
+	client := &http.Client{
+		Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			capturedHost = request.Host
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Proto:      "HTTP/1.1",
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("ok")),
+			}, nil
+		}),
+	}
+
+	result := performRequestWithClient(client, http.MethodGet, "http://127.0.0.1:8080/health", []string{"Host: internal.service.local"}, "")
+	if result.level != "success" {
+		t.Fatalf("expected success, got %s (%s)", result.level, result.message)
+	}
+	if capturedHost != "internal.service.local" {
+		t.Fatalf("expected request.Host to be overridden, got %q", capturedHost)
+	}
+}
+
+func TestPerformRequestHandlesContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			return nil, request.Context().Err()
+		}),
+	}
+
+	result := performRequestWithClientContext(ctx, client, http.MethodGet, "https://example.com/slow", nil, "")
+	if !result.canceled {
+		t.Fatalf("expected canceled result, got %+v", result)
+	}
+	if result.level != "info" {
+		t.Fatalf("expected info level for cancellation, got %q", result.level)
 	}
 }
 

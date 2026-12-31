@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -42,6 +44,7 @@ func (a *App) Run() error {
 	program := tea.NewProgram(
 		model,
 		tea.WithAltScreen(),
+		tea.WithMouseCellMotion(),
 		tea.WithInput(a.stdin),
 		tea.WithOutput(a.stdout),
 	)
@@ -73,6 +76,7 @@ const (
 )
 
 type requestDoneMsg struct {
+	seq     int
 	result  requestResult
 	request RequestSpec
 }
@@ -81,6 +85,7 @@ type uiKeyMap struct {
 	NextFocus         key.Binding
 	PrevFocus         key.Binding
 	Send              key.Binding
+	Cancel            key.Binding
 	Quit              key.Binding
 	MethodNav         key.Binding
 	HeaderRowNav      key.Binding
@@ -101,6 +106,7 @@ func newUIKeyMap() uiKeyMap {
 		NextFocus:         key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "focus")),
 		PrevFocus:         key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "back")),
 		Send:              key.NewBinding(key.WithKeys("ctrl+s"), key.WithHelp("ctrl+s", "send")),
+		Cancel:            key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
 		Quit:              key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "quit")),
 		MethodNav:         key.NewBinding(key.WithKeys("left", "right", "h", "l"), key.WithHelp("←/→", "method")),
 		HeaderRowNav:      key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "row")),
@@ -160,10 +166,13 @@ type uiModel struct {
 	historyEntries    []HistoryEntry
 	selectedHistory   int
 
-	message      string
-	messageLevel string
-	sending      bool
-	response     ResponseView
+	message       string
+	messageLevel  string
+	sending       bool
+	requestSeq    int
+	cancelRequest context.CancelFunc
+	spinner       spinner.Model
+	response      ResponseView
 
 	layout uiLayout
 }
@@ -180,6 +189,10 @@ func newUIModelWithHistory(historyPath string, historyEntries []HistoryEntry) ui
 
 	responseView := viewport.New(0, 0)
 	responseView.MouseWheelEnabled = true
+
+	sp := spinner.New()
+	sp.Spinner = spinner.MiniDot
+	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color(colorInfo))
 
 	model := uiModel{
 		focus:             focusURL,
@@ -198,6 +211,7 @@ func newUIModelWithHistory(historyPath string, historyEntries []HistoryEntry) ui
 		selectedHistory:   0,
 		message:           "Ready. Paste a browser cURL anywhere to import, Ctrl+S sends.",
 		messageLevel:      "info",
+		spinner:           sp,
 		response:          placeholderResponse(),
 	}
 
@@ -261,8 +275,46 @@ func (m uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyLayout()
 		return m, nil
 
+	case tea.MouseMsg:
+		if msg.Action == tea.MouseActionPress {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				if m.focus == focusHistory {
+					m.moveHistorySelection(-1)
+				} else {
+					m.responseView.ScrollUp(3)
+				}
+				return m, nil
+			case tea.MouseButtonWheelDown:
+				if m.focus == focusHistory {
+					m.moveHistorySelection(1)
+				} else {
+					m.responseView.ScrollDown(3)
+				}
+				return m, nil
+			}
+		}
+		return m, nil
+
+	case spinner.TickMsg:
+		if !m.sending {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.spinner, cmd = m.spinner.Update(msg)
+		return m, cmd
+
 	case requestDoneMsg:
+		if msg.seq != m.requestSeq {
+			return m, nil
+		}
 		m.sending = false
+		m.cancelRequest = nil
+		if msg.result.canceled {
+			m.message = msg.result.message
+			m.messageLevel = msg.result.level
+			return m, nil
+		}
 		m.response = msg.result.view
 		m.message = msg.result.message
 		m.messageLevel = msg.result.level
@@ -282,7 +334,15 @@ func (m uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch {
 		case key.Matches(msg, m.keys.Quit):
+			if m.cancelRequest != nil {
+				m.cancelRequest()
+				m.cancelRequest = nil
+			}
 			return m, tea.Quit
+		case key.Matches(msg, m.keys.Cancel):
+			if m.sending {
+				return m.handleCancelRequest()
+			}
 		case key.Matches(msg, m.keys.NextFocus):
 			m.moveFocus(1)
 			return m, nil
@@ -326,9 +386,9 @@ func (m uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *uiModel) handleSend() (tea.Model, tea.Cmd) {
 	if m.sending {
-		m.message = "Request already in flight."
+		m.message = "Request already in flight (press Esc to cancel)."
 		m.messageLevel = "info"
-		return m, nil
+		return *m, nil
 	}
 
 	if _, err := parseTimeoutValue(m.timeoutInput.Value()); err != nil {
@@ -336,18 +396,34 @@ func (m *uiModel) handleSend() (tea.Model, tea.Cmd) {
 		m.message = err.Error()
 		m.messageLevel = "error"
 		m.rebuildResponseContent()
-		return m, nil
+		return *m, nil
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	m.requestSeq++
+	m.cancelRequest = cancel
 	m.sending = true
-	m.message = fmt.Sprintf("Sending %s %s", m.methods[m.methodIndex], strings.TrimSpace(m.urlInput.Value()))
+	m.message = fmt.Sprintf("Sending %s %s (Esc to cancel)", m.methods[m.methodIndex], strings.TrimSpace(m.urlInput.Value()))
 	m.messageLevel = "info"
 
 	request := m.currentRequestSpec()
 
-	return m, requestCmd(
-		request,
+	return *m, tea.Batch(
+		m.spinner.Tick,
+		requestCmd(ctx, m.requestSeq, request),
 	)
+}
+
+func (m *uiModel) handleCancelRequest() (tea.Model, tea.Cmd) {
+	if m.cancelRequest != nil {
+		m.cancelRequest()
+		m.cancelRequest = nil
+	}
+	m.requestSeq++
+	m.sending = false
+	m.message = "Request canceled."
+	m.messageLevel = "info"
+	return *m, nil
 }
 
 func (m *uiModel) handleExportCurl() (tea.Model, tea.Cmd) {
@@ -357,12 +433,12 @@ func (m *uiModel) handleExportCurl() (tea.Model, tea.Cmd) {
 	if err := copyToClipboard(curlCmd); err != nil {
 		m.message = fmt.Sprintf("Export failed: %v", err)
 		m.messageLevel = "error"
-		return m, nil
+		return *m, nil
 	}
 
 	m.message = fmt.Sprintf("Copied cURL command to clipboard (%s).", formatBytes(len(curlCmd)))
 	m.messageLevel = "success"
-	return m, nil
+	return *m, nil
 }
 
 func copyToClipboard(text string) error {
@@ -513,7 +589,7 @@ func (m *uiModel) moveHistorySelection(delta int) {
 	m.normalizeHistorySelection()
 }
 
-func requestCmd(request RequestSpec) tea.Cmd {
+func requestCmd(ctx context.Context, seq int, request RequestSpec) tea.Cmd {
 	headers := make([]string, 0, len(request.Headers))
 	for _, header := range request.Headers {
 		headers = append(headers, fmt.Sprintf("%s: %s", header.Key, header.Value))
@@ -522,7 +598,9 @@ func requestCmd(request RequestSpec) tea.Cmd {
 	timeout, _ := parseTimeoutValue(request.Timeout)
 	return func() tea.Msg {
 		return requestDoneMsg{
-			result: performRequest(
+			seq: seq,
+			result: performRequestWithContext(
+				ctx,
 				request.Method,
 				request.URL,
 				timeout,
@@ -952,8 +1030,7 @@ func (m uiModel) renderHeader() string {
 	state := "IDLE"
 	stateView := styles.headerValue.Render(state)
 	if m.sending {
-		state = "SENDING"
-		stateView = styles.messageInfo.Render(state)
+		stateView = styles.messageInfo.Render(m.spinner.View() + " SENDING")
 	}
 	parts := []string{
 		styles.headerBadge.Render("TermReq"),
@@ -986,6 +1063,9 @@ func (m uiModel) renderHeader() string {
 
 func (m uiModel) renderMessage() string {
 	indicator := messageLipgloss(m.messageLevel).Render("●")
+	if m.sending {
+		indicator = m.spinner.View()
+	}
 	text := messageLipgloss(m.messageLevel).Render(m.message)
 	return styles.messageBar.
 		Width(max(0, m.width-styles.messageBar.GetHorizontalFrameSize())).

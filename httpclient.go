@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,19 @@ const (
 	maxResponseBody = 2 << 20
 )
 
+var defaultHTTPTransport = newDefaultHTTPTransport()
+
+var defaultHTTPClient = &http.Client{
+	Transport: defaultHTTPTransport,
+}
+
+func newDefaultHTTPTransport() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		return base.Clone()
+	}
+	return &http.Transport{}
+}
+
 type ResponseView struct {
 	Status      string
 	Proto       string
@@ -33,9 +47,10 @@ type ResponseView struct {
 }
 
 type requestResult struct {
-	view    ResponseView
-	message string
-	level   string
+	view     ResponseView
+	message  string
+	level    string
+	canceled bool
 }
 
 func placeholderResponse() ResponseView {
@@ -56,11 +71,30 @@ func placeholderResponse() ResponseView {
 }
 
 func performRequest(method, rawURL string, timeout time.Duration, headerLines []string, body string) requestResult {
-	client := &http.Client{Timeout: timeout}
-	return performRequestWithClient(client, method, rawURL, headerLines, body)
+	return performRequestWithContext(context.Background(), method, rawURL, timeout, headerLines, body)
+}
+
+func performRequestWithContext(ctx context.Context, method, rawURL string, timeout time.Duration, headerLines []string, body string) requestResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return performRequestWithClientContext(ctx, defaultHTTPClient, method, rawURL, headerLines, body)
 }
 
 func performRequestWithClient(client *http.Client, method, rawURL string, headerLines []string, body string) requestResult {
+	return performRequestWithClientContext(context.Background(), client, method, rawURL, headerLines, body)
+}
+
+func performRequestWithClientContext(ctx context.Context, client *http.Client, method, rawURL string, headerLines []string, body string) requestResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	normalizedURL, err := normalizeURL(rawURL)
 	if err != nil {
 		return requestErrorResult(err)
@@ -71,12 +105,20 @@ func performRequestWithClient(client *http.Client, method, rawURL string, header
 		return requestErrorResult(err)
 	}
 
-	request, err := http.NewRequest(method, normalizedURL, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, method, normalizedURL, strings.NewReader(body))
 	if err != nil {
 		return requestErrorResult(fmt.Errorf("build request: %w", err))
 	}
 
 	for key, values := range headers {
+		if strings.EqualFold(key, "Host") {
+			for _, value := range values {
+				if trimmed := strings.TrimSpace(value); trimmed != "" {
+					request.Host = trimmed
+				}
+			}
+			continue
+		}
 		for _, value := range values {
 			request.Header.Add(key, value)
 		}
@@ -88,12 +130,18 @@ func performRequestWithClient(client *http.Client, method, rawURL string, header
 	startedAt := time.Now()
 	response, err := client.Do(request)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return requestCanceledResult()
+		}
 		return requestErrorResult(fmt.Errorf("request failed: %w", err))
 	}
 	defer response.Body.Close()
 
 	bodyBytes, truncated, err := readResponseBody(response.Body)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return requestCanceledResult()
+		}
 		return requestErrorResult(fmt.Errorf("read response: %w", err))
 	}
 
@@ -102,6 +150,14 @@ func performRequestWithClient(client *http.Client, method, rawURL string, header
 		view:    view,
 		message: fmt.Sprintf("%s %s -> %s", method, normalizedURL, response.Status),
 		level:   "success",
+	}
+}
+
+func requestCanceledResult() requestResult {
+	return requestResult{
+		message:  "Request canceled.",
+		level:    "info",
+		canceled: true,
 	}
 }
 
