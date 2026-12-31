@@ -3,7 +3,6 @@ package main
 import (
 	"strings"
 
-	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -214,21 +213,6 @@ func newUIStyles() uiStyles {
 			Foreground(lipgloss.Color(colorText)).
 			Padding(0, 1),
 	}
-}
-
-func newHelpModel() help.Model {
-	h := help.New()
-	h.Styles.ShortKey = lipgloss.NewStyle().
-		Background(lipgloss.Color(colorAccent2)).
-		Foreground(lipgloss.Color(colorBg)).
-		Bold(true)
-	h.Styles.ShortDesc = lipgloss.NewStyle().
-		Foreground(lipgloss.Color(colorText))
-	h.Styles.ShortSeparator = lipgloss.NewStyle().
-		Foreground(lipgloss.Color(colorMuted))
-	h.Styles.Ellipsis = lipgloss.NewStyle().
-		Foreground(lipgloss.Color(colorMuted))
-	return h
 }
 
 func methodLipgloss(method string) lipgloss.Style {

@@ -5,12 +5,13 @@
 它现在提供：
 
 - 终端内编辑 `method / url / timeout / headers / body`
-- 使用 TUI 界面发送请求和查看响应
-- 直接粘贴浏览器复制的 `curl` 并应用到当前请求
-- 将当前请求导出为 `curl` 命令并复制到剪贴板
+- 使用 TUI 界面发送请求和查看响应（支持加载动画、按 `Esc` 取消在途请求、鼠标滚轮滚动）
+- 直接粘贴浏览器复制的 `curl` 并应用到当前请求（支持 `-u` Basic Auth、`--max-time`、多 `-b` Cookie 合并）
+- 将当前请求导出为安全转义的 `curl` 命令并复制到剪贴板（不覆盖当前响应）
 - 自动保存请求历史，并在下次启动时恢复
-- 自动补全 URL 协议
-- JSON 响应自动格式化
+- 自动补全 URL 协议，支持自定义 `Host` 请求头与连接池复用
+- JSON 响应自动格式化与语法着色
+- 响应区支持 `1:All / 2:Body / 3:Headers` 视图切换、长行软换行（`w`）与一键复制（`y`）
 - 二进制响应自动转十六进制预览
 - 响应大小和耗时展示
 - 大响应体截断保护
@@ -66,14 +67,19 @@ env GOCACHE=/tmp/go-build-cache GOPROXY=off GOSUMDB=off GOFLAGS=-mod=mod go run 
 | `Tab` | 切换到下一个区域 |
 | `Shift+Tab` | 切换到上一个区域 |
 | `Ctrl+S` | 发送请求 |
+| `Esc` | 取消正在发送的请求 |
 | `Ctrl+E` | 导出当前请求为 cURL 命令并复制到剪贴板 |
 | `Ctrl+C` | 退出 |
-| `Left / Right` 或 `h / l` | 在方法区域切换 Method，或在 Header 区切换 `key/value` |
-| `Up / Down` 或 `j / k` | 在 Header 行之间移动，或在响应区滚动 |
+| `Left / Right` 或 `h / l` | 在方法区域切换 Method；在响应区切换 `All / Body / Headers` 标签 |
+| `Alt+Left / Alt+Right`（或在首尾按 `← / →`） | 在 Header 区切换 `key/value` |
+| `Up / Down` | 在 Header 行之间移动；在 History / 响应区上下移动或滚动（支持 `j / k`） |
 | `Ctrl+N` | 在 Header 区新增一行 |
-| `Ctrl+D` | 在 Header 区删除当前行 |
+| `Ctrl+D` | 在 Header 区删除当前行，或在 History 区删除当前历史 |
 | `Ctrl+P` | 在 Body 区格式化 JSON |
 | `Enter` | 在 History 区加载当前选中的历史请求 |
+| `1 / 2 / 3` | 在响应区切换 `All / Body / Headers` 视图 |
+| `w` | 在响应区切换长行软换行开关 |
+| `y` | 在响应区复制当前响应体（Headers 视图下复制响应头） |
 | `PageUp / PageDown` | 在响应区翻页 |
 | `Home / End` | 在响应区跳到顶部或底部 |
 
@@ -121,10 +127,16 @@ env GOCACHE=/tmp/go-build-cache GOPROXY=off GOSUMDB=off GOFLAGS=-mod=mod go run 
 ## 项目结构
 
 - [main.go](./main.go): 程序入口
-- [app.go](./app.go): TUI 主模型、布局、交互
-- [theme.go](./theme.go): 颜色和样式
-- [httpclient.go](./httpclient.go): HTTP 请求执行、响应格式化
-- [httpclient_test.go](./httpclient_test.go): 核心逻辑测试
+- [app.go](./app.go): TUI 主模型、状态管理与事件分发
+- [view.go](./view.go): TUI 面板渲染与响应视图构建
+- [layout.go](./layout.go): 响应式布局计算与文本辅助函数
+- [keymap.go](./keymap.go): 快捷键定义
+- [theme.go](./theme.go): 颜色与 Lip Gloss 样式
+- [response_format.go](./response_format.go): 响应 JSON 语法着色与长行软换行
+- [httpclient.go](./httpclient.go): HTTP 请求执行、连接复用、响应格式化
+- [curl_import.go](./curl_import.go): cURL 命令导入与导出
+- [history.go](./history.go): 本地请求历史读写与去重
+- `*_test.go`: 核心逻辑与 TUI 交互测试
 
 ## 开发
 
