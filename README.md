@@ -37,6 +37,19 @@ go run .
 go build .
 ```
 
+查看版本号：
+
+```bash
+./termreq --version
+```
+
+### 发布与多平台构建
+
+仓库内置 GitHub Actions 工作流：
+
+- `.github/workflows/ci.yml`：在推送 `main` 或提交 PR 时自动执行 `go vet`、`go test -race` 与构建检查。
+- `.github/workflows/release.yml`：推送 `v*` 标签（或手动触发 `workflow_dispatch`）时，自动编译打包 Linux / macOS / Windows 的 `amd64` 与 `arm64` 可执行文件及 `checksums.txt`，推送标签时自动发布 GitHub Release。
+
 如果你当前环境是离线或受限环境，也可以这样跑：
 
 ```bash
