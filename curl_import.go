@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -12,6 +14,7 @@ import (
 type curlImport struct {
 	Method  string
 	URL     string
+	Timeout string
 	Headers []headerPair
 	Body    string
 }
@@ -166,13 +169,48 @@ func parseCurlCommand(raw string) (curlImport, error) {
 			if !ok {
 				return curlImport{}, fmt.Errorf("%s requires a cookie value", token)
 			}
-			result.Headers = upsertHeader(result.Headers, "Cookie", value)
+			result.Headers = appendCookieHeader(result.Headers, value)
 
 		case strings.HasPrefix(token, "-b") && token != "-b":
-			result.Headers = upsertHeader(result.Headers, "Cookie", strings.TrimPrefix(token, "-b"))
+			result.Headers = appendCookieHeader(result.Headers, strings.TrimPrefix(token, "-b"))
 
 		case strings.HasPrefix(token, "--cookie="):
-			result.Headers = upsertHeader(result.Headers, "Cookie", strings.TrimPrefix(token, "--cookie="))
+			result.Headers = appendCookieHeader(result.Headers, strings.TrimPrefix(token, "--cookie="))
+
+		case token == "-u" || token == "--user":
+			value, ok := nextToken(tokens, &index, token)
+			if !ok {
+				return curlImport{}, fmt.Errorf("%s requires credentials", token)
+			}
+			encoded := base64.StdEncoding.EncodeToString([]byte(value))
+			result.Headers = upsertHeader(result.Headers, "Authorization", "Basic "+encoded)
+
+		case strings.HasPrefix(token, "-u") && token != "-u":
+			encoded := base64.StdEncoding.EncodeToString([]byte(strings.TrimPrefix(token, "-u")))
+			result.Headers = upsertHeader(result.Headers, "Authorization", "Basic "+encoded)
+
+		case strings.HasPrefix(token, "--user="):
+			encoded := base64.StdEncoding.EncodeToString([]byte(strings.TrimPrefix(token, "--user=")))
+			result.Headers = upsertHeader(result.Headers, "Authorization", "Basic "+encoded)
+
+		case token == "-m" || token == "--max-time":
+			value, ok := nextToken(tokens, &index, token)
+			if !ok {
+				return curlImport{}, fmt.Errorf("%s requires a timeout", token)
+			}
+			if normalized, ok := normalizeCurlTimeout(value); ok {
+				result.Timeout = normalized
+			}
+
+		case strings.HasPrefix(token, "-m") && token != "-m":
+			if normalized, ok := normalizeCurlTimeout(strings.TrimPrefix(token, "-m")); ok {
+				result.Timeout = normalized
+			}
+
+		case strings.HasPrefix(token, "--max-time="):
+			if normalized, ok := normalizeCurlTimeout(strings.TrimPrefix(token, "--max-time=")); ok {
+				result.Timeout = normalized
+			}
 
 		case token == "-I" || token == "--head":
 			if !explicitMethod {
@@ -346,12 +384,40 @@ func decodeANSICEscape(ch byte) string {
 
 func findCurlToken(tokens []string) int {
 	for index, token := range tokens {
+		if token == "$" || token == "sudo" || token == "env" || isEnvAssignment(token) {
+			continue
+		}
 		name := strings.ToLower(filepath.Base(token))
 		if name == "curl" || name == "curl.exe" {
 			return index
 		}
+		return -1
 	}
 	return -1
+}
+
+func isEnvAssignment(token string) bool {
+	eq := strings.IndexByte(token, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i, r := range token[:eq] {
+		if i == 0 && !unicode.IsLetter(r) && r != '_' {
+			return false
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeCurlTimeout(raw string) (string, bool) {
+	duration, err := parseTimeoutValue(raw)
+	if err != nil {
+		return "", false
+	}
+	return duration.String(), true
 }
 
 func parseCurlHeader(raw string) (headerPair, error) {
@@ -404,10 +470,28 @@ func isCurlDataOption(token string) bool {
 
 func optionConsumesValue(token string) bool {
 	switch token {
-	case "-o", "--output", "-u", "--user", "--connect-timeout", "--max-time", "--proxy", "--resolve":
+	case "-o", "--output", "--connect-timeout", "--proxy", "--resolve":
 		return true
 	}
 	return false
+}
+
+func appendCookieHeader(headers []headerPair, value string) []headerPair {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return headers
+	}
+	for index := range headers {
+		if strings.EqualFold(headers[index].Key, "Cookie") {
+			if strings.TrimSpace(headers[index].Value) == "" {
+				headers[index].Value = value
+			} else {
+				headers[index].Value = strings.TrimRight(headers[index].Value, "; ") + "; " + value
+			}
+			return headers
+		}
+	}
+	return append(headers, headerPair{Key: "Cookie", Value: value})
 }
 
 func upsertHeader(headers []headerPair, key, value string) []headerPair {
@@ -446,11 +530,9 @@ func exportCurlCommand(spec RequestSpec) string {
 
 	timeout := strings.TrimSpace(spec.Timeout)
 	if timeout != "" {
-		if duration, err := parseTimeoutValue(timeout); err == nil {
-			seconds := int(duration.Seconds())
-			if seconds > 0 {
-				parts = append(parts, "--max-time", fmt.Sprintf("%d", seconds))
-			}
+		if duration, err := parseTimeoutValue(timeout); err == nil && duration > 0 {
+			seconds := duration.Seconds()
+			parts = append(parts, "--max-time", strconv.FormatFloat(seconds, 'f', -1, 64))
 		}
 	}
 
@@ -460,12 +542,12 @@ func exportCurlCommand(spec RequestSpec) string {
 		if key == "" {
 			continue
 		}
-		parts = append(parts, "-H", quoteCurlHeader(fmt.Sprintf("%s: %s", key, value)))
+		parts = append(parts, "-H", shellSingleQuote(fmt.Sprintf("%s: %s", key, value)))
 	}
 
 	body := strings.TrimSpace(spec.Body)
 	if body != "" {
-		parts = append(parts, "-d", quoteCurlBody(body))
+		parts = append(parts, "-d", shellSingleQuote(body))
 	}
 
 	parts = append(parts, quoteCurlURL(spec.URL))
@@ -480,7 +562,7 @@ func quoteCurlURL(rawURL string) string {
 
 	needsQuote := false
 	for _, r := range rawURL {
-		if r == '\'' || r == '"' || r == ' ' || r == '\t' || r == '\n' || r == '\\' {
+		if unicode.IsSpace(r) || strings.ContainsRune("'\"\\&?*$`;|()<>!#[]{}~", r) {
 			needsQuote = true
 			break
 		}
@@ -490,37 +572,13 @@ func quoteCurlURL(rawURL string) string {
 		return rawURL
 	}
 
-	var builder strings.Builder
-	builder.WriteRune('\'')
-	for _, r := range rawURL {
-		if r == '\'' {
-			builder.WriteString("'\\''")
-		} else {
-			builder.WriteRune(r)
-		}
-	}
-	builder.WriteRune('\'')
-	return builder.String()
+	return shellSingleQuote(rawURL)
 }
 
-func quoteCurlHeader(header string) string {
+func shellSingleQuote(value string) string {
 	var builder strings.Builder
 	builder.WriteRune('\'')
-	for _, r := range header {
-		if r == '\'' {
-			builder.WriteString("'\\''")
-		} else {
-			builder.WriteRune(r)
-		}
-	}
-	builder.WriteRune('\'')
-	return builder.String()
-}
-
-func quoteCurlBody(body string) string {
-	var builder strings.Builder
-	builder.WriteRune('\'')
-	for _, r := range body {
+	for _, r := range value {
 		if r == '\'' {
 			builder.WriteString("'\\''")
 		} else {

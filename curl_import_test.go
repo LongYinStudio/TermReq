@@ -204,8 +204,51 @@ func TestExportCurlCommandURLWithSpecialChars(t *testing.T) {
 	}
 
 	curlCmd := exportCurlCommand(spec)
-	if !strings.Contains(curlCmd, "https://example.com/path?a=1&b=2") {
-		t.Fatal("expected URL with query params")
+	if !strings.Contains(curlCmd, "'https://example.com/path?a=1&b=2'") {
+		t.Fatalf("expected URL with query params to be single-quoted, got %q", curlCmd)
+	}
+}
+
+func TestExportCurlCommandSubSecondTimeout(t *testing.T) {
+	spec := RequestSpec{
+		Method:  "GET",
+		URL:     "https://example.com",
+		Timeout: "500ms",
+	}
+
+	curlCmd := exportCurlCommand(spec)
+	if !strings.Contains(curlCmd, "--max-time 0.5") {
+		t.Fatalf("expected fractional --max-time, got %q", curlCmd)
+	}
+}
+
+func TestParseCurlCommandWithUserTimeoutAndMultipleCookies(t *testing.T) {
+	raw := `curl -u admin:secret --max-time 2.5 -b "a=1" -b "b=2" https://example.com/api`
+
+	imported, err := parseCurlCommand(raw)
+	if err != nil {
+		t.Fatalf("parse curl: %v", err)
+	}
+	if imported.Timeout != "2.5s" {
+		t.Fatalf("expected timeout 2.5s, got %q", imported.Timeout)
+	}
+	if got := findImportedHeader(imported.Headers, "authorization"); got != "Basic YWRtaW46c2VjcmV0" {
+		t.Fatalf("unexpected authorization header: %q", got)
+	}
+	if got := findImportedHeader(imported.Headers, "cookie"); got != "a=1; b=2" {
+		t.Fatalf("unexpected merged cookie header: %q", got)
+	}
+}
+
+func TestNonCurlTextContainingCurlWordIsNotIntercepted(t *testing.T) {
+	if looksLikeCurlPaste("please use curl to test this endpoint") {
+		t.Fatalf("expected prose mentioning curl not to be treated as curl command")
+	}
+	if !looksLikeCurlPaste("$ curl https://example.com") {
+		t.Fatalf("expected shell-prompted curl command to be recognized")
+	}
+	if !looksLikeCurlPaste("FOO=bar curl https://example.com") {
+		t.Fatalf("expected env-prefixed curl command to be recognized")
 	}
 }
 

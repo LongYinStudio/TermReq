@@ -136,6 +136,47 @@ func TestHistoryDeleteRemovesEntry(t *testing.T) {
 	}
 }
 
+func TestHeaderInputAllowsTypingHJKLAndBoundaryArrowSwitch(t *testing.T) {
+	model := newUIModel()
+	model.headerRows = []headerRow{newHeaderRow("", "")}
+	model.selectedHeaderRow = 0
+	model.focus = focusHeaderKey
+	model.syncFocus()
+
+	for _, r := range []rune("hjkl") {
+		updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		model = updated.(uiModel)
+	}
+	if got := model.headerRows[0].keyInput.Value(); got != "hjkl" {
+		t.Fatalf("expected header key to accept h/j/k/l, got %q", got)
+	}
+	if model.focus != focusHeaderKey {
+		t.Fatalf("expected focus to stay on header key, got %v", model.focus)
+	}
+
+	// Cursor is at end of keyInput; pressing right should switch to header value.
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyRight})
+	model = updated.(uiModel)
+	if model.focus != focusHeaderValue {
+		t.Fatalf("expected right at end of key to switch to value, got %v", model.focus)
+	}
+
+	for _, r := range []rune("hello") {
+		updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		model = updated.(uiModel)
+	}
+	if got := model.headerRows[0].valueInput.Value(); got != "hello" {
+		t.Fatalf("expected header value to accept h/l, got %q", got)
+	}
+
+	// Cursor is at end of valueInput (pos 5); pressing left should move cursor within input, not switch column.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	model = updated.(uiModel)
+	if model.focus != focusHeaderValue {
+		t.Fatalf("expected left inside value to stay on value, got %v", model.focus)
+	}
+}
+
 func TestViewShowsShortcutStrip(t *testing.T) {
 	model := newUIModel()
 	updated, _ := model.Update(tea.WindowSizeMsg{Width: 140, Height: 32})

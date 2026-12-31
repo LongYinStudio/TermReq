@@ -103,8 +103,8 @@ func newUIKeyMap() uiKeyMap {
 		Send:              key.NewBinding(key.WithKeys("ctrl+s"), key.WithHelp("ctrl+s", "send")),
 		Quit:              key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "quit")),
 		MethodNav:         key.NewBinding(key.WithKeys("left", "right", "h", "l"), key.WithHelp("←/→", "method")),
-		HeaderRowNav:      key.NewBinding(key.WithKeys("up", "down", "j", "k"), key.WithHelp("↑/↓", "row")),
-		HeaderFieldSwitch: key.NewBinding(key.WithKeys("left", "right", "h", "l"), key.WithHelp("←/→", "key/value")),
+		HeaderRowNav:      key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "row")),
+		HeaderFieldSwitch: key.NewBinding(key.WithKeys("alt+left", "alt+right"), key.WithHelp("←/→", "key/value")),
 		AddHeader:         key.NewBinding(key.WithKeys("ctrl+n"), key.WithHelp("ctrl+n", "add header")),
 		DeleteHeader:      key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "drop header")),
 		ResponseNav:       key.NewBinding(key.WithKeys("up", "down", "pgup", "pgdown", "home", "end"), key.WithHelp("pgup/dn", "scroll")),
@@ -360,17 +360,7 @@ func (m *uiModel) handleExportCurl() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	m.response = ResponseView{
-		Status:      "Exported",
-		Proto:       "-",
-		Duration:    "-",
-		Size:        formatBytes(len(curlCmd)),
-		HeaderLines: []string{},
-		BodyLabel:   "cURL",
-		BodyLines:   splitLines(curlCmd),
-	}
-	m.rebuildResponseContent()
-	m.message = "Copied cURL command to clipboard."
+	m.message = fmt.Sprintf("Copied cURL command to clipboard (%s).", formatBytes(len(curlCmd)))
 	m.messageLevel = "success"
 	return m, nil
 }
@@ -569,6 +559,10 @@ func (m *uiModel) applyCurlImport(imported curlImport) {
 
 	m.urlInput.SetValue(imported.URL)
 	m.urlInput.CursorEnd()
+	if imported.Timeout != "" {
+		m.timeoutInput.SetValue(imported.Timeout)
+		m.timeoutInput.CursorEnd()
+	}
 	m.bodyInput.SetValue(imported.Body)
 
 	if len(imported.Headers) == 0 {
@@ -638,23 +632,38 @@ func (m *uiModel) handleFocusedKey(msg tea.KeyMsg) bool {
 		}
 
 		switch msg.String() {
-		case "up", "k":
+		case "up":
 			m.moveHeaderRow(-1)
 			return true
-		case "down", "j":
+		case "down":
 			m.moveHeaderRow(1)
 			return true
-		case "left", "h":
+		case "alt+left":
 			if m.focus == focusHeaderValue {
 				m.focus = focusHeaderKey
 				m.syncFocus()
 				return true
 			}
-		case "right", "l":
+		case "alt+right":
 			if m.focus == focusHeaderKey {
 				m.focus = focusHeaderValue
 				m.syncFocus()
 				return true
+			}
+		case "left":
+			if m.focus == focusHeaderValue && m.currentHeaderRow().valueInput.Position() == 0 {
+				m.focus = focusHeaderKey
+				m.syncFocus()
+				return true
+			}
+		case "right":
+			if m.focus == focusHeaderKey {
+				keyInput := m.currentHeaderRow().keyInput
+				if keyInput.Position() >= len([]rune(keyInput.Value())) {
+					m.focus = focusHeaderValue
+					m.syncFocus()
+					return true
+				}
 			}
 		}
 
